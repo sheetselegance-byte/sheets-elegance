@@ -19,6 +19,7 @@ from routes.admin.reviews import router as admin_reviews_router
 from routes.public.contact import router as public_contact_router
 from routes.admin.messages import router as admin_messages_router
 from routes.public.checkout import router as public_checkout_router
+from routes.public.chatbot import router as public_chatbot_router
 from routes.admin.orders import router as admin_orders_router
 from routes.admin.inventory import router as admin_inventory_router
 from routes.admin.customers import router as admin_customers_router
@@ -53,6 +54,7 @@ def create_app() -> FastAPI:
     app.include_router(public_reviews_router, prefix=api)
     app.include_router(public_contact_router, prefix=api)
     app.include_router(public_checkout_router, prefix=api)
+    app.include_router(public_chatbot_router, prefix=api)
 
     app.include_router(admin_categories_router, prefix=api)
     app.include_router(admin_products_router, prefix=api)
