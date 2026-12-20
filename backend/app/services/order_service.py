@@ -1,6 +1,6 @@
 ﻿from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 from decimal import Decimal
 from datetime import datetime, timezone
 from sqlalchemy import select, func, desc, and_
@@ -23,10 +23,26 @@ from utils.logger import logger
 from utils.db import transaction
 
 
+ALLOWED_ORDER_TRANSITIONS = {
+    "pending": {"confirmed", "processing", "shipped", "delivered", "cancelled"},
+    "confirmed": {"processing", "shipped", "delivered", "cancelled"},
+    "processing": {"shipped", "delivered", "cancelled"},
+    "shipped": {"delivered"},
+    "delivered": set(),
+    "cancelled": set(),
+}
+
+ALLOWED_PAYMENT_TRANSITIONS = {
+    "pending": {"paid", "failed"},
+    "failed": {"pending", "paid"},
+    "paid": {"refunded"},
+    "refunded": set(),
+}
+
+
 def _generate_order_number(db: Session) -> str:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    count = db.execute(select(func.count()).select_from(Order)).scalar_one() + 1
-    return f"SE-{ts}-{count:06d}"
+    return f"SE-{ts}-{uuid4().hex[:8]}"
 
 
 def _attach_order_relations(db: Session, order: Order) -> Order:
@@ -47,6 +63,8 @@ def create_checkout_order(db: Session, payload: CheckoutRequest) -> Order:
     for item in payload.items:
         key = (item.product_id, item.variant_id)
         merged[key] = merged.get(key, 0) + item.quantity
+    if any(qty > 100 for qty in merged.values()):
+        raise BadRequestError("Maximum quantity per product variant is 100")
 
     try:
         with transaction(db):
@@ -62,9 +80,9 @@ def create_checkout_order(db: Session, payload: CheckoutRequest) -> Order:
                 db.add(customer)
                 db.flush()
             else:
-                customer.full_name = payload.full_name
-                customer.phone = payload.phone
-                if payload.email:
+                if not customer.full_name:
+                    customer.full_name = payload.full_name
+                if not customer.email and payload.email:
                     customer.email = str(payload.email)
 
             subtotal = Decimal("0.00")
@@ -82,10 +100,7 @@ def create_checkout_order(db: Session, payload: CheckoutRequest) -> Order:
                     if not variant or not variant.is_active:
                         raise BadRequestError("Selected variant is not available")
                 else:
-                    variant_count = db.execute(select(func.count()).select_from(ProductVariant).where(ProductVariant.product_id == product.id, ProductVariant.is_active.is_(True))).scalar_one()
-                    if variant_count > 0:
-                        raise BadRequestError("Variant is required for this product")
-                    raise BadRequestError("Product variant is required")
+                    raise BadRequestError("Variant is required for this product")
 
                 if variant.stock_quantity < qty:
                     raise ConflictError(f"Insufficient stock for {product.product_name} ({variant.variant_name})")
@@ -201,27 +216,25 @@ def update_order_status(db: Session, order_id: UUID, payload: OrderStatusUpdate,
             raise NotFoundError("Order not found")
         old = order.order_status
         new = payload.order_status
-        if old == "cancelled" and new == "cancelled":
-            raise ConflictError("Order is already cancelled")
-        if old != new:
-            if new == "cancelled":
-                if old == "cancelled":
-                    raise ConflictError("Order is already cancelled")
-                _restore_stock_for_cancelled_order(db, order, admin_id=admin_id, note=payload.note)
-                if order.customer_id:
-                    customer_stmt = select(Customer).where(Customer.id == order.customer_id)
-                    customer = db.execute(_maybe_for_update(customer_stmt, db)).scalar_one_or_none()
-                    if customer:
-                        customer.total_orders = max(0, int(customer.total_orders or 0) - 1)
-                        customer.total_spent = (Decimal(str(customer.total_spent or 0)) - Decimal(str(order.total_amount or 0)))
-                        if customer.total_spent < 0:
-                            customer.total_spent = Decimal("0.00")
-            if old == "cancelled" and new != "cancelled":
-                raise ConflictError("Cancelled order cannot be moved to another status")
+        if old == new:
+            if old == "cancelled":
+                raise ConflictError("Order is already cancelled")
+            return get_order(db, order_id)
+        if new not in ALLOWED_ORDER_TRANSITIONS.get(old, set()):
+            raise ConflictError(f"Cannot change order status from {old} to {new}")
+        if new == "cancelled":
+            _restore_stock_for_cancelled_order(db, order, admin_id=admin_id, note=payload.note)
+            if order.customer_id:
+                customer_stmt = select(Customer).where(Customer.id == order.customer_id)
+                customer = db.execute(_maybe_for_update(customer_stmt, db)).scalar_one_or_none()
+                if customer:
+                    customer.total_spent = (Decimal(str(customer.total_spent or 0)) - Decimal(str(order.total_amount or 0)))
+                    if customer.total_spent < 0:
+                        customer.total_spent = Decimal("0.00")
 
-            order.order_status = new
-            db.add(OrderStatusHistory(order_id=order.id, old_status=old, new_status=new, note=payload.note, changed_by=admin_id))
-            logger.info("order_status_updated order_id=%s old=%s new=%s admin_id=%s", order.id, old, new, admin_id)
+        order.order_status = new
+        db.add(OrderStatusHistory(order_id=order.id, old_status=old, new_status=new, note=payload.note, changed_by=admin_id))
+        logger.info("order_status_updated order_id=%s old=%s new=%s admin_id=%s", order.id, old, new, admin_id)
     return get_order(db, order_id)
 
 
@@ -259,24 +272,54 @@ def _restore_stock_for_cancelled_order(db: Session, order: Order, *, admin_id: U
 
 
 def update_payment_status(db: Session, order_id: UUID, payload: PaymentStatusUpdate, *, admin_id: UUID | None) -> Order:
-    order = db.get(Order, order_id)
-    if not order:
-        raise NotFoundError("Order not found")
-    order.payment_status = payload.payment_status
-    db.commit()
-    logger.info("order_payment_updated order_id=%s payment_status=%s admin_id=%s", order.id, payload.payment_status, admin_id)
+    with transaction(db):
+        stmt = select(Order).where(Order.id == order_id)
+        order = db.execute(_maybe_for_update(stmt, db)).scalar_one_or_none()
+        if not order:
+            raise NotFoundError("Order not found")
+        old = order.payment_status
+        new = payload.payment_status
+        if old == new:
+            return get_order(db, order_id)
+        if new not in ALLOWED_PAYMENT_TRANSITIONS.get(old, set()):
+            raise ConflictError(f"Cannot change payment status from {old} to {new}")
+        order.payment_status = new
+        db.add(OrderStatusHistory(
+            order_id=order.id,
+            old_status=f"payment:{old}",
+            new_status=f"payment:{new}",
+            note=payload.note,
+            changed_by=admin_id,
+        ))
+        logger.info("order_payment_updated order_id=%s payment_status=%s admin_id=%s", order.id, new, admin_id)
     return get_order(db, order_id)
 
 
 def update_shipping(db: Session, order_id: UUID, payload: ShippingUpdate, *, admin_id: UUID | None) -> Order:
-    order = db.get(Order, order_id)
-    if not order:
-        raise NotFoundError("Order not found")
-    data = payload.model_dump(exclude_unset=True)
-    if "courier_name" in data:
-        order.courier_name = (data["courier_name"] or None)
-    if "tracking_number" in data:
-        order.tracking_number = (data["tracking_number"] or None)
-    db.commit()
-    logger.info("order_shipping_updated order_id=%s courier=%s has_tracking=%s admin_id=%s", order.id, order.courier_name, bool(order.tracking_number), admin_id)
+    with transaction(db):
+        stmt = select(Order).where(Order.id == order_id)
+        order = db.execute(_maybe_for_update(stmt, db)).scalar_one_or_none()
+        if not order:
+            raise NotFoundError("Order not found")
+        data = payload.model_dump(exclude_unset=True)
+        if "courier_name" in data:
+            order.courier_name = (data["courier_name"] or None)
+        if "tracking_number" in data:
+            order.tracking_number = (data["tracking_number"] or None)
+        if data or payload.note:
+            note_parts = []
+            if "courier_name" in data:
+                note_parts.append(f"Courier: {order.courier_name or 'cleared'}")
+            if "tracking_number" in data:
+                note_parts.append(f"Tracking: {order.tracking_number or 'cleared'}")
+            if payload.note:
+                note_parts.append(payload.note)
+            db.add(OrderStatusHistory(
+                order_id=order.id,
+                old_status="shipping",
+                new_status="shipping_updated",
+                note="; ".join(note_parts),
+                changed_by=admin_id,
+            ))
+        logger.info("order_shipping_updated order_id=%s courier=%s has_tracking=%s admin_id=%s", order.id, order.courier_name, bool(order.tracking_number), admin_id)
     return get_order(db, order_id)

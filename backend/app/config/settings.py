@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     IMAGEKIT_URL_ENDPOINT: str = ""
     SUPABASE_URL: str = ""
     SUPABASE_JWT_SECRET: str = ""
+    SUPABASE_JWT_AUDIENCE: str = "authenticated"
+
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
     ENV: str = "development"
 

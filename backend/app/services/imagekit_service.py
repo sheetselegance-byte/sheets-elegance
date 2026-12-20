@@ -6,7 +6,8 @@ from typing import Any
 from imagekitio import ImageKit
 
 from config.settings import settings
-from utils.exception_handlers import BadRequestError
+from utils.exception_handlers import AppException
+
 from utils.logger import logger
 
 
@@ -23,7 +24,9 @@ class ImageKitService:
         if not settings.IMAGEKIT_URL_ENDPOINT:
             missing.append("IMAGEKIT_URL_ENDPOINT")
         if missing:
-            raise BadRequestError(f"ImageKit is not configured: {', '.join(missing)}")
+            logger.error("imagekit_config_error missing=%s", ",".join(missing))
+            raise AppException("Image storage is not configured", status_code=503)
+
 
     @property
     def client(self) -> ImageKit:
@@ -49,11 +52,12 @@ class ImageKitService:
             data = resp.model_dump() if hasattr(resp, "model_dump") else dict(resp)
             logger.info("imagekit_upload_success file_id=%s path=%s folder=%s", data.get("file_id"), data.get("file_path"), folder)
             return data
-        except BadRequestError:
+        except AppException:
             raise
         except Exception as exc:
             logger.exception("imagekit_upload_failed folder=%s file_name=%s", folder, file_name)
-            raise BadRequestError("Image upload failed") from exc
+            raise AppException("Image storage is unavailable", status_code=502) from exc
+
 
     def delete_file(self, file_id: str) -> None:
         self._ensure_configured()

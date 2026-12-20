@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from dependencies.db import get_db
 from schemas.common import PaginatedResponse, PaginationMeta
-from schemas.product import ProductListResponse, ProductResponse
+from schemas.product import ProductListResponse, PublicProductResponse
+
 from services import product_service
 
 router = APIRouter(tags=["Public Products"])
@@ -71,7 +72,8 @@ def new_arrivals(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
     return {"items": _list_to_response(products), "meta": PaginationMeta(page=page, page_size=page_size, total=total, total_pages=(total + page_size - 1)//page_size)}
 
 
-@router.get("/products/{slug}", response_model=ProductResponse)
+@router.get("/products/{slug}", response_model=PublicProductResponse)
+
 def get_product(slug: str, db: Session = Depends(get_db)):
     return product_service.get_product_by_slug(db, slug, published_only=True)
 

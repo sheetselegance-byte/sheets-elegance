@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session, selectinload
 
 from database.models import Product, ProductReview, Order
 from schemas.review import ReviewCreate
+from utils.common import normalize_phone
 from utils.exception_handlers import NotFoundError, BadRequestError
+
 from utils.logger import logger
 
 
@@ -34,12 +36,16 @@ def create_review(db: Session, product_id: UUID, payload: ReviewCreate) -> Produ
         order = db.get(Order, payload.order_id)
         if not order:
             raise BadRequestError("Invalid order_id")
-        # minimal verification: order exists and contains product
         from database.models import OrderItem
         exists = db.execute(
             select(OrderItem.id).where(OrderItem.order_id == order.id, OrderItem.product_id == product.id)
         ).scalar_one_or_none()
-        verified = bool(exists)
+        buyer_matches = (
+            bool(payload.customer_email and order.customer_email and str(payload.customer_email).lower() == order.customer_email.lower())
+            or bool(payload.phone and order.customer_phone and normalize_phone(payload.phone) == normalize_phone(order.customer_phone))
+        )
+        verified = bool(exists and buyer_matches and order.order_status == "delivered")
+
 
     review = ProductReview(
         product_id=product.id,

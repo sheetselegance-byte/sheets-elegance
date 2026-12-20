@@ -7,13 +7,8 @@ from sqlalchemy.orm import Session
 @contextmanager
 def transaction(db: Session):
     if db.in_transaction():
-        try:
-            with db.begin_nested():
-                yield
-        except Exception:
-            db.rollback()
-            raise
-        db.commit()
+        with db.begin_nested():
+            yield
     else:
         with db.begin():
             yield

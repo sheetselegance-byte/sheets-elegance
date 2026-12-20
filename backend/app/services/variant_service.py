@@ -13,14 +13,23 @@ def _supports_for_update(db: Session) -> bool:
 def _maybe_for_update(stmt, db: Session):
     return stmt.with_for_update() if _supports_for_update(db) else stmt
 
-from database.models import Product, ProductVariant
+from database.models import Category, Product, ProductVariant, InventoryTransaction
 from schemas.product import VariantCreate, VariantUpdate
 from utils.exception_handlers import NotFoundError, BadRequestError, ConflictError
 from utils.logger import logger
 
 
-def _get_product(db: Session, product_id: UUID) -> Product:
-    product = db.get(Product, product_id)
+def _get_product(db: Session, product_id: UUID, *, published_only: bool = False) -> Product:
+    if not published_only:
+        product = db.get(Product, product_id)
+    else:
+        product = db.execute(
+            select(Product).join(Category, Category.id == Product.category_id).where(
+                Product.id == product_id,
+                Product.status == "published",
+                Category.is_active.is_(True),
+            )
+        ).scalar_one_or_none()
     if not product:
         raise NotFoundError("Product not found")
     return product
@@ -43,8 +52,8 @@ def _ensure_unique_sku(db: Session, sku: str | None, exclude_id: UUID | None = N
         raise ConflictError("Variant SKU already exists")
 
 
-def list_product_variants(db: Session, product_id: UUID, *, active_only: bool = False):
-    _get_product(db, product_id)
+def list_product_variants(db: Session, product_id: UUID, *, active_only: bool = False, published_only: bool = False):
+    _get_product(db, product_id, published_only=published_only)
     stmt = select(ProductVariant).where(ProductVariant.product_id == product_id)
     if active_only:
         stmt = stmt.where(ProductVariant.is_active.is_(True))
@@ -57,6 +66,17 @@ def create_variant(db: Session, product_id: UUID, payload: VariantCreate) -> Pro
     _ensure_unique_sku(db, payload.sku)
     variant = ProductVariant(product_id=product.id, **payload.model_dump())
     db.add(variant)
+    db.flush()
+    if variant.stock_quantity:
+        db.add(InventoryTransaction(
+            variant_id=variant.id,
+            transaction_type="initial_stock",
+            quantity_change=variant.stock_quantity,
+            quantity_before=0,
+            quantity_after=variant.stock_quantity,
+            reason="Initial variant stock",
+            changed_by=None,
+        ))
     db.commit()
     db.refresh(variant)
     logger.info("variant_created variant_id=%s product_id=%s sku=%s", variant.id, product.id, variant.sku)
@@ -68,8 +88,19 @@ def update_variant(db: Session, variant_id: UUID, payload: VariantUpdate) -> Pro
     data = payload.model_dump(exclude_unset=True)
     if "sku" in data:
         _ensure_unique_sku(db, data["sku"], exclude_id=variant.id)
+    stock_before = variant.stock_quantity
     for k, v in data.items():
         setattr(variant, k, v)
+    if "stock_quantity" in data and variant.stock_quantity != stock_before:
+        db.add(InventoryTransaction(
+            variant_id=variant.id,
+            transaction_type="manual_adjustment",
+            quantity_change=variant.stock_quantity - stock_before,
+            quantity_before=stock_before,
+            quantity_after=variant.stock_quantity,
+            reason="Stock changed during variant update",
+            changed_by=None,
+        ))
     db.commit()
     db.refresh(variant)
     logger.info("variant_updated variant_id=%s product_id=%s", variant.id, variant.product_id)

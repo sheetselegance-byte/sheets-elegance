@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from database.models import Customer, Order
 from schemas.customer import CustomerUpdate
-from utils.common import normalize_phone
+from utils.common import escape_like, normalize_phone
+
 from utils.exception_handlers import NotFoundError, ConflictError
 from utils.logger import logger
 
@@ -15,9 +16,14 @@ def list_customers(db: Session, *, page: int, page_size: int, search: str | None
     stmt = select(Customer)
     count_stmt = select(func.count()).select_from(Customer)
     if search:
-        q = f"%{search.strip()}%"
+        q = f"%{escape_like(search)}%"
         from sqlalchemy import or_
-        filt = or_(Customer.full_name.ilike(q), Customer.phone.ilike(q), Customer.email.ilike(q))
+        filt = or_(
+            Customer.full_name.ilike(q, escape="\\"),
+            Customer.phone.ilike(q, escape="\\"),
+            Customer.email.ilike(q, escape="\\"),
+        )
+
         stmt = stmt.where(filt)
         count_stmt = count_stmt.where(filt)
     total = db.execute(count_stmt).scalar_one()
@@ -53,7 +59,11 @@ def update_customer(db: Session, customer_id: UUID, payload: CustomerUpdate) -> 
         customer.phone = data["phone"].strip()
         customer.phone_normalized = normalized
     if "full_name" in data and data["full_name"] is not None:
-        customer.full_name = " ".join(data["full_name"].split())
+        full_name = " ".join(data["full_name"].split())
+        if not full_name:
+            raise ConflictError("Full name cannot be empty")
+        customer.full_name = full_name
+
     if "email" in data:
         customer.email = str(data["email"]).strip() if data["email"] else None
     db.commit()

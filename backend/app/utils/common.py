@@ -2,6 +2,12 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 
+def escape_like(value: str) -> str:
+    cleaned = (value or "").strip()
+    return cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+
 def normalize_phone(phone: str) -> str:
     raw = (phone or "").strip()
     # keep leading +, digits only otherwise

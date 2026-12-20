@@ -3,6 +3,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 
 from schemas.chatbot_schema import ChatRequest, ChatResponse
+from utils.logger import logger
 
 router = APIRouter(tags=["Public Chatbot"])
 
@@ -16,7 +17,8 @@ def chat_with_bot(request: ChatRequest) -> ChatResponse:
 		from services.chatbot_services import chat
 
 		reply = chat(request.message, conversation_id)
-	except ValueError as exc:
-		raise HTTPException(status_code=503, detail=str(exc)) from exc
+	except Exception as exc:
+		logger.exception("chat_request_failed")
+		raise HTTPException(status_code=503, detail="Chat service unavailable") from exc
 
 	return ChatResponse(reply=reply, conversation_id=conversation_id)

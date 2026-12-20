@@ -61,9 +61,22 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+def _sanitized_validation_errors(errors: list[dict]) -> list[dict]:
+    sanitized = []
+    for error in errors:
+        sanitized.append({
+            "loc": list(error.get("loc", [])),
+            "type": error.get("type"),
+            "msg": error.get("msg"),
+        })
+    return sanitized
+
+
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    logger.warning("validation_error path=%s method=%s errors=%s", request.url.path, request.method, exc.errors())
-    return JSONResponse(status_code=422, content={"detail": "Validation error", "errors": exc.errors()})
+    errors = _sanitized_validation_errors(exc.errors())
+    logger.warning("validation_error path=%s method=%s fields=%s", request.url.path, request.method, [e["loc"] for e in errors])
+    return JSONResponse(status_code=422, content={"detail": "Validation error", "errors": errors})
+
 
 
 async def integrity_error_handler(request: Request, exc: IntegrityError):

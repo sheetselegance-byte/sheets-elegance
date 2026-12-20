@@ -2,7 +2,8 @@
 from typing import Optional, Any
 from uuid import UUID
 from decimal import Decimal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
 from slugify import slugify
 
 
@@ -21,7 +22,21 @@ class ProductImageResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PublicProductImageResponse(BaseModel):
+    id: UUID
+    product_id: UUID
+    variant_id: Optional[UUID] = None
+    image_url: str
+    alt_text: Optional[str] = None
+    is_primary: bool
+    display_order: int
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class VariantBase(BaseModel):
+
     variant_name: str = Field(..., min_length=1, max_length=120)
     size_label: Optional[str] = Field(None, max_length=80)
     color_name: Optional[str] = Field(None, max_length=80)
@@ -82,8 +97,16 @@ class VariantUpdate(BaseModel):
         v = v.strip()
         return v or None
 
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("variant_name", "stock_quantity", "low_stock_threshold", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
 
 class VariantResponse(BaseModel):
+
     id: UUID
     product_id: UUID
     variant_name: str
@@ -201,8 +224,16 @@ class ProductUpdate(BaseModel):
         v = v.strip()
         return v or None
 
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("base_price", "attributes", "best_seller", "new_arrival", "is_featured", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
 
 class ProductResponse(BaseModel):
+
     id: UUID
     category_id: UUID
     product_name: str
@@ -226,7 +257,12 @@ class ProductResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PublicProductResponse(ProductResponse):
+    images: list[PublicProductImageResponse] = Field(default_factory=list)
+
+
 class ProductListResponse(BaseModel):
+
     id: UUID
     category_id: UUID
     product_name: str

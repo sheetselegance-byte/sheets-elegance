@@ -10,7 +10,13 @@ from decimal import Decimal
 
 def summary(db: Session) -> DashboardSummaryResponse:
     total_orders = db.execute(select(func.count()).select_from(Order)).scalar_one()
-    total_revenue = db.execute(select(func.coalesce(func.sum(Order.total_amount), 0)).where(Order.order_status != "cancelled")).scalar_one()
+    total_revenue = db.execute(
+        select(func.coalesce(func.sum(Order.total_amount), 0)).where(
+            Order.order_status != "cancelled",
+            Order.payment_status == "paid",
+        )
+    ).scalar_one()
+
     pending_orders = db.execute(select(func.count()).select_from(Order).where(Order.order_status == "pending")).scalar_one()
     delivered_orders = db.execute(select(func.count()).select_from(Order).where(Order.order_status == "delivered")).scalar_one()
     total_products = db.execute(select(func.count()).select_from(Product)).scalar_one()
@@ -41,7 +47,8 @@ def top_products(db: Session, limit: int = 10):
             func.coalesce(func.sum(OrderItem.line_total), 0).label("total_revenue"),
         )
         .join(Order, Order.id == OrderItem.order_id)
-        .where(Order.order_status != "cancelled")
+        .where(Order.order_status != "cancelled", Order.payment_status == "paid")
+
         .group_by(OrderItem.product_id, OrderItem.product_name)
         .order_by(desc("total_quantity"), desc("total_revenue"))
         .limit(limit)

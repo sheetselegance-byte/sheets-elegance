@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session, selectinload
 from database.models import Product, Category, ProductVariant, OrderItem, InventoryTransaction, ProductReview
 from schemas.product import ProductCreate, ProductUpdate
 from services.imagekit_service import imagekit_service
+from utils.common import escape_like
 from utils.exception_handlers import NotFoundError, ConflictError, BadRequestError
+
 from utils.logger import logger
 
 
@@ -25,8 +27,13 @@ PRODUCT_SORTS = {
 }
 
 
-def _product_load_options():
-    return [selectinload(Product.images), selectinload(Product.variants)]
+def _product_load_options(*, published_only: bool = False):
+    images = selectinload(Product.images)
+    variants = selectinload(Product.variants)
+    if published_only:
+        variants = selectinload(Product.variants.and_(ProductVariant.is_active.is_(True)))
+    return [images, variants]
+
 
 
 def _ensure_category_exists(db: Session, category_id: UUID) -> None:
@@ -44,10 +51,18 @@ def _ensure_unique_slug(db: Session, slug: str, exclude_id: UUID | None = None) 
 
 
 def get_product_by_id(db: Session, product_id: UUID, *, published_only: bool = False) -> Product:
-    stmt = select(Product).where(Product.id == product_id).options(*_product_load_options())
+    stmt = select(Product)
     if published_only:
-        stmt = stmt.where(Product.status == "published")
+        stmt = stmt.join(Category, Category.id == Product.category_id).where(
+            Product.id == product_id,
+            Product.status == "published",
+            Category.is_active.is_(True),
+        )
+    else:
+        stmt = stmt.where(Product.id == product_id)
+    stmt = stmt.options(*_product_load_options(published_only=published_only))
     product = db.execute(stmt).scalar_one_or_none()
+
     if not product:
         raise NotFoundError("Product not found")
     product.images.sort(key=lambda i: (not i.is_primary, i.display_order, i.created_at))
@@ -56,10 +71,18 @@ def get_product_by_id(db: Session, product_id: UUID, *, published_only: bool = F
 
 
 def get_product_by_slug(db: Session, slug: str, *, published_only: bool = True) -> Product:
-    stmt = select(Product).where(Product.slug == slug).options(*_product_load_options())
+    stmt = select(Product)
     if published_only:
-        stmt = stmt.where(Product.status == "published")
+        stmt = stmt.join(Category, Category.id == Product.category_id).where(
+            Product.slug == slug,
+            Product.status == "published",
+            Category.is_active.is_(True),
+        )
+    else:
+        stmt = stmt.where(Product.slug == slug)
+    stmt = stmt.options(*_product_load_options(published_only=published_only))
     product = db.execute(stmt).scalar_one_or_none()
+
     if not product:
         raise NotFoundError("Product not found")
     product.images.sort(key=lambda i: (not i.is_primary, i.display_order, i.created_at))
@@ -85,14 +108,20 @@ def list_products(
 ):
     filters = []
     if published_only:
-        filters.append(Product.status == "published")
+        filters.extend([Product.status == "published", Category.is_active.is_(True)])
     if status:
+
         filters.append(Product.status == status)
     if category_id:
         filters.append(Product.category_id == category_id)
     if search:
-        q = f"%{search.strip()}%"
-        filters.append(or_(Product.product_name.ilike(q), Product.short_description.ilike(q), Product.material.ilike(q)))
+        q = f"%{escape_like(search)}%"
+        filters.append(or_(
+            Product.product_name.ilike(q, escape="\\"),
+            Product.short_description.ilike(q, escape="\\"),
+            Product.material.ilike(q, escape="\\"),
+        ))
+
     if min_price is not None:
         filters.append(Product.base_price >= min_price)
     if max_price is not None:
@@ -104,10 +133,14 @@ def list_products(
     if new_arrival is not None:
         filters.append(Product.new_arrival.is_(new_arrival))
 
-    base = select(Product).where(*filters)
+    base = select(Product)
+    if published_only:
+        base = base.join(Category, Category.id == Product.category_id)
+    base = base.where(*filters)
     total = db.execute(select(func.count()).select_from(base.subquery())).scalar_one()
     order_clause = PRODUCT_SORTS.get(sort, PRODUCT_SORTS["newest"])
-    stmt = base.options(selectinload(Product.images)).order_by(order_clause).offset((page - 1) * page_size).limit(page_size)
+    stmt = base.options(*_product_load_options(published_only=published_only)).order_by(order_clause).offset((page - 1) * page_size).limit(page_size)
+
     products = db.execute(stmt).scalars().all()
     for p in products:
         p.images.sort(key=lambda i: (not i.is_primary, i.display_order, i.created_at))
@@ -201,22 +234,18 @@ def delete_product(db: Session, product_id: UUID) -> dict:
 
     images = list(product.images)
     file_ids = [img.imagekit_file_id for img in images]
-    deleted_files: list[str] = []
-    for fid in file_ids:
-        try:
-            imagekit_service.delete_file(fid)
-            deleted_files.append(fid)
-        except Exception:
-            logger.exception("product_delete_imagekit_failed product_id=%s file_id=%s deleted_files=%s", product.id, fid, deleted_files)
-            raise BadRequestError(
-                "Failed to delete one or more product images from storage. Product was not deleted. "
-                f"Deleted file IDs: {deleted_files}. Failed file ID: {fid}"
-            )
 
     db.delete(product)
     db.commit()
+
+    for file_id in file_ids:
+        try:
+            imagekit_service.delete_file(file_id)
+        except Exception:
+            logger.exception("product_delete_imagekit_cleanup_failed product_id=%s", product_id)
     logger.info("product_deleted product_id=%s image_count=%s variant_count=%s", product_id, len(file_ids), len(variant_ids))
     return {"deleted_images": len(file_ids)}
+
 
 
 def list_category_products(db: Session, category_id: UUID, *, page: int, page_size: int):

@@ -10,6 +10,9 @@ class ReviewCreate(BaseModel):
     title: Optional[str] = Field(None, max_length=200)
     review_text: str = Field(..., min_length=2, max_length=5000)
     order_id: Optional[UUID] = None
+    customer_email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(None, max_length=40)
+
 
     @field_validator("customer_name", "title", "review_text")
     @classmethod
@@ -35,5 +38,19 @@ class ReviewResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PublicReviewResponse(BaseModel):
+    id: UUID
+    product_id: UUID
+    customer_name: str
+    rating: int
+    title: Optional[str] = None
+    review_text: str
+    is_verified_purchase: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class ReviewStatusUpdate(BaseModel):
+
     moderation_status: str = Field(..., pattern="^(pending|approved|rejected)$")

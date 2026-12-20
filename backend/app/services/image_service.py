@@ -4,7 +4,8 @@ from uuid import UUID
 from sqlalchemy import select, func, update
 from sqlalchemy.orm import Session
 
-from database.models import Product, ProductImage, ProductVariant
+from database.models import Category, Product, ProductImage, ProductVariant
+
 from services.imagekit_service import imagekit_service
 from utils.exception_handlers import NotFoundError, BadRequestError
 from utils.image_processing import validate_and_process_image
@@ -17,11 +18,21 @@ class _Unset:
 _UNSET = _Unset()
 
 
-def _get_product(db: Session, product_id: UUID) -> Product:
-    product = db.get(Product, product_id)
+def _get_product(db: Session, product_id: UUID, *, published_only: bool = False) -> Product:
+    if not published_only:
+        product = db.get(Product, product_id)
+    else:
+        product = db.execute(
+            select(Product).join(Category, Category.id == Product.category_id).where(
+                Product.id == product_id,
+                Product.status == "published",
+                Category.is_active.is_(True),
+            )
+        ).scalar_one_or_none()
     if not product:
         raise NotFoundError("Product not found")
     return product
+
 
 
 def _get_image(db: Session, image_id: UUID) -> ProductImage:
@@ -31,8 +42,9 @@ def _get_image(db: Session, image_id: UUID) -> ProductImage:
     return image
 
 
-def list_product_images(db: Session, product_id: UUID):
-    _get_product(db, product_id)
+def list_product_images(db: Session, product_id: UUID, *, published_only: bool = False):
+    _get_product(db, product_id, published_only=published_only)
+
     stmt = (
         select(ProductImage)
         .where(ProductImage.product_id == product_id)
@@ -54,7 +66,13 @@ def upload_product_image(
 ) -> ProductImage:
     product = _get_product(db, product_id)
 
+    if alt_text and len(alt_text.strip()) > 255:
+        raise BadRequestError("alt_text must be 255 characters or fewer")
+    if display_order is not None and display_order < 0:
+        raise BadRequestError("display_order must be non-negative")
+
     variant = None
+
     if variant_id:
         variant = db.get(ProductVariant, variant_id)
         if not variant or variant.product_id != product.id:
@@ -150,7 +168,11 @@ def delete_image(db: Session, image_id: UUID) -> None:
     image = _get_image(db, image_id)
     file_id = image.imagekit_file_id
     product_id = image.product_id
-    imagekit_service.delete_file(file_id)  # if fails, keep DB record
     db.delete(image)
     db.commit()
+    try:
+        imagekit_service.delete_file(file_id)
+    except Exception:
+        logger.exception("imagekit_delete_cleanup_failed image_id=%s product_id=%s", image_id, product_id)
     logger.info("product_image_deleted image_id=%s product_id=%s file_id=%s", image_id, product_id, file_id)
+

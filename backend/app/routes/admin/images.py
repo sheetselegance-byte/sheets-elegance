@@ -13,6 +13,10 @@ from utils.exception_handlers import BadRequestError
 
 router = APIRouter(prefix="/admin", tags=["Images"], dependencies=[Depends(get_current_admin)])
 
+ALLOWED_IMAGE_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
 
 @router.post("/images/upload", response_model=ProductImageResponse, status_code=201)
 async def upload_image(
@@ -24,12 +28,14 @@ async def upload_image(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        # still validate real content below
-        pass
-    content = await file.read()
+    if file.content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+        raise BadRequestError("Unsupported image type. Allowed: JPEG, PNG, WebP")
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
     if not content:
         raise BadRequestError("Empty file")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise BadRequestError("Image too large. Maximum upload size is 5 MB")
+
     return image_service.upload_product_image(
         db,
         product_id=product_id,

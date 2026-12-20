@@ -42,12 +42,13 @@ def decode_supabase_token(token: str) -> dict[str, Any]:
     sub = payload.get("sub")
     if not sub:
         raise UnauthorizedError("Invalid token payload")
-    # Optional aud check: supabase uses 'authenticated' for user tokens
     aud = payload.get("aud")
-    if aud and aud not in ("authenticated", "anon", "service_role"):
-        # allow but don't block unknown; mainly ensure it's not nonsense
-        pass
+    audiences = {aud} if isinstance(aud, str) else set(aud) if isinstance(aud, (list, tuple, set)) else set()
+    if settings.SUPABASE_JWT_AUDIENCE not in audiences:
+        logger.warning("admin_auth_denied reason=invalid_audience")
+        raise UnauthorizedError("Invalid token audience")
     return payload
+
 
 
 def get_current_user_payload(authorization: str | None = Header(default=None)) -> dict[str, Any]:
